@@ -47,6 +47,17 @@ jobs:
 Set the repository variable `AUTO_CLOSE_INVALID_TEMPLATE` to `false` to label and
 comment without closing.
 
+A repository that requires actions pinned by commit SHA (the repository setting
+`sha_pinning_required`, or a pin check in its CI) calls a tagged commit instead of
+`@main`:
+
+```yaml
+    uses: SukramJ/.github/.github/workflows/issue-guard.yml@<40-hex sha> # vX.Y.Z
+```
+
+The actions inside the reusable workflow are pinned the same way. The guard script
+itself is still checked out from `main`.
+
 ### Development
 
 ```sh

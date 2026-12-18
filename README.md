@@ -1,0 +1,56 @@
+# SukramJ/.github
+
+Shared GitHub tooling for the repositories of SukramJ and thingfabric.
+
+## Issue guard
+
+A reusable workflow that checks every new or edited issue against the repository's
+own issue forms. It needs no per-repository configuration: everything it checks is
+read from `.github/ISSUE_TEMPLATE/*.yml` of the calling repository.
+
+| Rule | Read from the form |
+| --- | --- |
+| Every required checkbox is present and ticked | `checkboxes` options with `required: true` |
+| Raw data is attached as an uploaded file, not pasted | `textarea` fields whose `id` starts with `raw_` |
+| The comment is in German | form file name ends in `_de.yml` |
+
+On a violation the issue is labelled `invalid-template`, gets one explanatory comment
+and is closed as not planned. When the reporter edits the issue and it is complete, the
+label goes and the issue is reopened. A body containing an analysis (cause, diagnosis,
+proposed fix) is labelled `ai-analysis-not-used` and gets one notice that such content
+is not used. Issues by the owner, members and collaborators, transferred issues and
+issues labelled `skip-template-check` are left alone.
+
+### Using it
+
+Add `.github/workflows/issue-guard.yml` to a repository:
+
+```yaml
+name: Issue guard
+
+# yamllint disable-line rule:truthy
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  guard:
+    uses: SukramJ/.github/.github/workflows/issue-guard.yml@main
+    with:
+      auto_close: ${{ vars.AUTO_CLOSE_INVALID_TEMPLATE || 'true' }}
+```
+
+Set the repository variable `AUTO_CLOSE_INVALID_TEMPLATE` to `false` to label and
+comment without closing.
+
+### Development
+
+```sh
+pip install PyYAML pytest ruff
+ruff check issue-guard tests && ruff format --check issue-guard tests
+pytest -q tests
+```

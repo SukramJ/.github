@@ -1,0 +1,13 @@
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "PL", "SIM", "UP"]
+ignore = ["PLR2004", "PLR0912", "PLR0913"]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+
+[tool.pytest.ini_options]
+pythonpath = ["issue-guard"]

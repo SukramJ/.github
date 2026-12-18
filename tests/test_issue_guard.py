@@ -1,0 +1,200 @@
+"""Tests for the issue guard."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import issue_guard
+import pytest
+
+BUG_FORM = """
+name: Bug report
+body:
+  - type: checkboxes
+    attributes:
+      label: I agree to the following
+      options:
+        - label: I have read the [documentation](https://example.org)
+          required: true
+        - label: I am running the latest release
+          required: true
+        - label: I have attached the raw data
+          required: true
+        - label: This is not a feature request
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+  - type: textarea
+    id: raw_log
+    attributes:
+      label: Debug log
+  - type: textarea
+    id: raw_values
+    attributes:
+      label: Device values
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional information
+"""
+
+FEATURE_FORM = """
+name: Feature request
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+"""
+
+UPLOAD = "https://github.com/user-attachments/files/123/keba.log"
+
+
+@pytest.fixture
+def forms(tmp_path: Path) -> list[issue_guard.IssueForm]:
+    """Write an English and a German bug form plus a feature form and load them."""
+    (tmp_path / "bug_report.yml").write_text(BUG_FORM, encoding="utf-8")
+    (tmp_path / "bug_report_de.yml").write_text(
+        BUG_FORM.replace("The problem", "Das Problem").replace("Additional information", "Weitere Angaben"),
+        encoding="utf-8",
+    )
+    (tmp_path / "feature_request.yml").write_text(FEATURE_FORM, encoding="utf-8")
+    (tmp_path / "config.yml").write_text("blank_issues_enabled: false\n", encoding="utf-8")
+    return issue_guard.load_forms(tmp_path)
+
+
+def _body(*, ticked: bool = True, log: str = UPLOAD, values: str = UPLOAD, problem: str = "The problem") -> str:
+    mark = "x" if ticked else " "
+    return (
+        "### I agree to the following\n\n"
+        f"- [{mark}] I have read the documentation\n"
+        f"- [{mark}] I am running the latest release\n"
+        f"- [{mark}] I have attached the raw data\n"
+        f"- [{mark}] This is not a feature request\n\n"
+        f"### {problem}\n\nThe wallbox stops charging after an hour.\n\n"
+        f"### Debug log\n\n{log}\n\n"
+        f"### Device values\n\n{values}\n\n"
+        "### Additional information\n\n_No response_\n"
+    )
+
+
+def test_load_forms_reads_raw_fields_and_language(forms: list[issue_guard.IssueForm]) -> None:
+    """Read raw_ fields, required checkboxes and the language from the file name; skip config.yml."""
+    by_name = {form.path.name: form for form in forms}
+    assert set(by_name) == {"bug_report.yml", "bug_report_de.yml", "feature_request.yml"}
+    bug = by_name["bug_report.yml"]
+    assert bug.raw_fields == ("debug log", "device values")
+    assert bug.raw_titles == ("Debug log", "Device values")
+    assert bug.required_checkboxes[0] == "i have read the documentation"
+    assert bug.language == "en"
+    assert by_name["bug_report_de.yml"].language == "de"
+
+
+def test_complete_report_passes(forms: list[issue_guard.IssueForm]) -> None:
+    """A complete report through the form has no violation."""
+    check = issue_guard.check_issue_body(_body(), forms=forms)
+    assert check is not None
+    assert check.ok
+
+
+def test_pasted_excerpt_is_not_raw_data(forms: list[issue_guard.IssueForm]) -> None:
+    """A pasted log excerpt in a raw_ field is a no-raw-data violation naming that field."""
+    check = issue_guard.check_issue_body(_body(log="```\nERROR timeout\n```"), forms=forms)
+    assert check is not None
+    assert check.violations == ("no-raw-data",)
+    assert check.missing_raw_fields == ("Debug log",)
+
+
+def test_upload_in_another_field_does_not_count(forms: list[issue_guard.IssueForm]) -> None:
+    """Each raw_ field needs its own upload; one file elsewhere does not satisfy the other."""
+    check = issue_guard.check_issue_body(_body(values="_No response_"), forms=forms)
+    assert check is not None
+    assert check.missing_raw_fields == ("Device values",)
+
+
+def test_unchecked_boxes(forms: list[issue_guard.IssueForm]) -> None:
+    """Unticked required boxes are reported."""
+    check = issue_guard.check_issue_body(_body(ticked=False), forms=forms)
+    assert check is not None
+    assert "unchecked" in check.violations
+    assert len(check.unchecked_labels) == 4
+
+
+def test_free_body_is_bypassed(forms: list[issue_guard.IssueForm]) -> None:
+    """A body with none of the form's headings was composed outside the form."""
+    check = issue_guard.check_issue_body("## Bug\n\nThe likely cause is X.", forms=forms)
+    assert check is not None
+    assert check.violations == ("bypassed",)
+
+
+def test_rewritten_checklist(forms: list[issue_guard.IssueForm]) -> None:
+    """A checklist with reworded items is flagged even when the headings match."""
+    body = (
+        _body()
+        .replace("I am running the latest release", "latest-ish")
+        .replace("I have attached the raw data", "data on request")
+    )
+    check = issue_guard.check_issue_body(body, forms=forms)
+    assert check is not None
+    assert "rewritten" in check.violations
+
+
+def test_german_form_is_matched(forms: list[issue_guard.IssueForm]) -> None:
+    """A body with the German headings is answered in German."""
+    body = _body(problem="Das Problem").replace("Additional information", "Weitere Angaben")
+    check = issue_guard.check_issue_body(body, forms=forms)
+    assert check is not None
+    assert check.language == "de"
+
+
+def test_feature_request_is_not_checked(forms: list[issue_guard.IssueForm]) -> None:
+    """A body matching a form without checkboxes and raw fields is left alone."""
+    assert issue_guard.check_issue_body("### Your idea\n\nA dark mode.", forms=forms) is None
+
+
+def test_no_forms_no_check(tmp_path: Path) -> None:
+    """A repository without issue forms is not checked."""
+    assert issue_guard.check_issue_body("anything", forms=issue_guard.load_forms(tmp_path)) is None
+
+
+def test_detect_analysis_needs_two_markers() -> None:
+    """One phrase is ordinary prose; two mark an analysis."""
+    assert issue_guard.detect_analysis("It seems that the wallbox resets.") == []
+    assert issue_guard.detect_analysis("The likely cause is a timeout. A minimal fix would be a retry.") != []
+    assert issue_guard.detect_analysis("Die wahrscheinliche Ursache ist X. Lösungsvorschlag: Y.") != []
+
+
+def test_template_comment_lists_missing_fields_and_policy() -> None:
+    """The comment names the missing raw fields and links the repository's own policy."""
+    check = issue_guard.TemplateCheck(
+        language="en", violations=("no-raw-data",), missing_raw_fields=("debug log",), raw_fields=("debug log",)
+    )
+    comment = issue_guard.format_template_comment(check, repo_name="SukramJ/go-keba2mqtt", auto_closed=True)
+    assert issue_guard.TEMPLATE_COMMENT_MARKER in comment
+    assert "  - debug log" in comment
+    assert "SukramJ/go-keba2mqtt/blob/HEAD/AI_POLICY.md#stop--hard-precondition-for-bug-reports" in comment
+    assert "reopened automatically" in comment
+
+
+def test_bypassed_comment_asks_for_new_issue() -> None:
+    """A bypassed report is asked to start over through the form, in German for a German form."""
+    check = issue_guard.TemplateCheck(language="de", violations=("bypassed",))
+    comment = issue_guard.format_template_comment(check, repo_name="SukramJ/x", auto_closed=False)
+    assert "neues Issue" in comment
+    assert "SukramJ/x/issues/new/choose" in comment
+
+
+def test_ai_comment_languages() -> None:
+    """The AI notice exists in both languages and carries its marker."""
+    assert "not used" in issue_guard.format_ai_comment(language="en")
+    assert "nicht verwendet" in issue_guard.format_ai_comment(language="de")
+    assert issue_guard.AI_COMMENT_MARKER in issue_guard.format_ai_comment(language="de")
+
+
+def test_exempt() -> None:
+    """Owners, members, collaborators and the skip label are exempt."""
+    assert issue_guard.is_exempt(author_association="OWNER", labels=[])
+    assert issue_guard.is_exempt(author_association="NONE", labels=[issue_guard.SKIP_LABEL])
+    assert not issue_guard.is_exempt(author_association="NONE", labels=["bug"])

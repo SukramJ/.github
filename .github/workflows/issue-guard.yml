@@ -1,0 +1,51 @@
+name: Issue guard (reusable)
+
+# Called from each repository's own .github/workflows/issue-guard.yml. The caller
+# grants `issues: write`; this workflow reads the caller's issue forms and runs
+# issue-guard/issue_guard.py from this repository. See README.md.
+
+# yamllint disable-line rule:truthy
+on:
+  workflow_call:
+    inputs:
+      auto_close:
+        description: 'Close an issue that violates the form ("true" or "false")'
+        required: false
+        type: string
+        default: "true"
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the calling repository's issue forms
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/ISSUE_TEMPLATE
+          persist-credentials: false
+
+      - name: Checkout the issue guard
+        uses: actions/checkout@v7
+        with:
+          repository: SukramJ/.github
+          ref: main
+          path: .issue-guard
+          sparse-checkout: issue-guard
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: pip install PyGithub PyYAML
+
+      - name: Check the issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO_NAME: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          AUTHOR_ASSOCIATION: ${{ github.event.issue.author_association }}
+          AUTO_CLOSE: ${{ inputs.auto_close }}
+        run: python .issue-guard/issue-guard/issue_guard.py

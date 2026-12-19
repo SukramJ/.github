@@ -11,6 +11,10 @@ time, so this script carries no per-repository configuration:
 - Every textarea whose ``id`` starts with ``raw_`` must contain an uploaded file. A
   pasted excerpt does not count: it is a selection the reporter made, and the
   selection usually drops the context the analysis needs.
+- A textarea with ``id: report`` takes a diagnostic report a bridge generated (schema
+  ``go-bridgeui.diagreport/v1``). When it holds one, the ``raw_`` fields need no upload:
+  the report is the raw data, recorded by the software itself, not a selection the
+  reporter made. Its text is not scanned for analysis prose.
 - A form whose file name ends in ``_de.yml`` is answered in German.
 
 Violations - ``bypassed``, ``rewritten``, ``unchecked``, ``no-raw-data`` - label the
@@ -60,6 +64,11 @@ AI_COMMENT_MARKER: Final = "<!-- issue-guard:ai-analysis -->"
 
 # Prefix of the form field ids that must carry an uploaded file.
 RAW_FIELD_PREFIX: Final = "raw_"
+
+# Id of the form field that takes a generated diagnostic report, and the schema marker
+# a report carries in its head.
+REPORT_FIELD_ID: Final = "report"
+_REPORT_SCHEMA_PATTERN: Final = re.compile(r"go-bridgeui\.diagreport/v\d+")
 
 # Share of required checkbox labels that must be present before a body counts as an
 # edited form at all; below this it was composed freely.
@@ -193,6 +202,8 @@ class IssueForm:
     required_checkboxes: tuple[str, ...]
     raw_fields: tuple[str, ...]
     raw_titles: tuple[str, ...] = ()
+    report_field: str = ""
+    report_title: str = ""
 
 
 def load_form(path: Path) -> IssueForm | None:
@@ -205,6 +216,8 @@ def load_form(path: Path) -> IssueForm | None:
     required_checkboxes: list[str] = []
     raw_fields: list[str] = []
     raw_titles: list[str] = []
+    report_field = ""
+    report_title = ""
     for block in cast(list[Any], data["body"]):
         if not isinstance(block, dict) or block.get("type") == "markdown":
             continue
@@ -221,6 +234,9 @@ def load_form(path: Path) -> IssueForm | None:
         if block.get("type") == "textarea" and str(block.get("id", "")).startswith(RAW_FIELD_PREFIX) and label:
             raw_fields.append(label)
             raw_titles.append(str(attributes.get("label", "")).strip())
+        if block.get("type") == "textarea" and block.get("id") == REPORT_FIELD_ID and label:
+            report_field = label
+            report_title = str(attributes.get("label", "")).strip()
 
     return IssueForm(
         path=path,
@@ -229,6 +245,8 @@ def load_form(path: Path) -> IssueForm | None:
         required_checkboxes=tuple(label for label in required_checkboxes if label),
         raw_fields=tuple(raw_fields),
         raw_titles=tuple(raw_titles),
+        report_field=report_field,
+        report_title=report_title,
     )
 
 
@@ -257,6 +275,42 @@ def match_form(issue_body: str, forms: Sequence[IssueForm]) -> IssueForm | None:
     return best
 
 
+def report_span(issue_body: str, form: IssueForm | None) -> tuple[int, int] | None:
+    """Return where the form's report field sits in the body, or None without one.
+
+    The report renders headings of its own, so the field runs from its heading to the next
+    heading that is one of the form's field labels, not to the next heading.
+    """
+    if form is None or not form.report_field:
+        return None
+    body = issue_body or ""
+    matches = list(_HEADING_PATTERN.finditer(body))
+    for index, match in enumerate(matches):
+        if normalize_label(match.group(1)) != form.report_field:
+            continue
+        end = len(body)
+        for later in matches[index + 1 :]:
+            if normalize_label(later.group(1)) in form.field_labels:
+                end = later.start()
+                break
+        return match.end(), end
+    return None
+
+
+def has_report(issue_body: str, form: IssueForm | None) -> bool:
+    """Return True when the form's report field holds a generated diagnostic report."""
+    span = report_span(issue_body, form)
+    return span is not None and bool(_REPORT_SCHEMA_PATTERN.search(issue_body[span[0] : span[1]]))
+
+
+def without_report(issue_body: str, form: IssueForm | None) -> str:
+    """Return the body without the report field's text, for the analysis scan."""
+    span = report_span(issue_body, form)
+    if span is None:
+        return issue_body
+    return issue_body[: span[0]] + issue_body[span[1] :]
+
+
 def guarded_forms(forms: Sequence[IssueForm]) -> list[IssueForm]:
     """Return the forms the guard enforces: those with required checkboxes or raw-data fields."""
     return [form for form in forms if form.required_checkboxes or form.raw_fields]
@@ -276,6 +330,7 @@ class TemplateCheck:
     unchecked_labels: tuple[str, ...] = ()
     missing_raw_fields: tuple[str, ...] = ()
     raw_fields: tuple[str, ...] = ()
+    report_title: str = ""
 
     @property
     def ok(self) -> bool:
@@ -321,10 +376,14 @@ def check_issue_body(issue_body: str, *, forms: Sequence[IssueForm]) -> Template
         violations.append("unchecked")
 
     sections = parse_sections(issue_body)
-    missing_raw = tuple(
-        title
-        for label, title in zip(form.raw_fields, form.raw_titles, strict=True)
-        if not has_uploaded_file(sections.get(label, ""))
+    missing_raw = (
+        ()
+        if has_report(issue_body, form)
+        else tuple(
+            title
+            for label, title in zip(form.raw_fields, form.raw_titles, strict=True)
+            if not has_uploaded_file(sections.get(label, ""))
+        )
     )
     if missing_raw:
         violations.append("no-raw-data")
@@ -335,6 +394,7 @@ def check_issue_body(issue_body: str, *, forms: Sequence[IssueForm]) -> Template
         unchecked_labels=unchecked,
         missing_raw_fields=missing_raw,
         raw_fields=form.raw_titles,
+        report_title=form.report_title,
     )
 
 
@@ -386,6 +446,12 @@ def format_template_comment(check: TemplateCheck, *, repo_name: str, auto_closed
         comment += f"- ❌ {texts[violation]}\n"
         if violation == "no-raw-data":
             comment += "".join(f"  - {label}\n" for label in check.missing_raw_fields)
+            if check.report_title:
+                comment += (
+                    f"  - oder statt dieser Dateien: der Diagnosebericht der Bridge im Feld „{check.report_title}“\n"
+                    if german
+                    else f"  - or instead of these files: the bridge's diagnostic report in “{check.report_title}”\n"
+                )
     comment += "\n"
 
     if check.unchecked_labels:
@@ -530,7 +596,7 @@ def main() -> None:
     matched = match_form(issue_body, forms)
     language = check.language if check else (matched.language if matched else "en")
 
-    analysis = detect_analysis(issue_body)
+    analysis = detect_analysis(without_report(issue_body, matched))
     set_label(
         issue,
         repo,

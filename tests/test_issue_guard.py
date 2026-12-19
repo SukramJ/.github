@@ -198,3 +198,83 @@ def test_exempt() -> None:
     assert issue_guard.is_exempt(author_association="OWNER", labels=[])
     assert issue_guard.is_exempt(author_association="NONE", labels=[issue_guard.SKIP_LABEL])
     assert not issue_guard.is_exempt(author_association="NONE", labels=["bug"])
+
+
+REPORT_FORM = BUG_FORM.replace(
+    """  - type: textarea
+    id: extra""",
+    """  - type: textarea
+    id: report
+    attributes:
+      label: Diagnostic report
+  - type: textarea
+    id: extra""",
+)
+
+REPORT = (
+    "## Diagnostic report: connection — `init-timeout`\n\n"
+    "| Report | `go-bridgeui.diagreport/v1` · connection-1 · public |\n\n"
+    "### Steps\n\n| # | Step | Result |\n| --- | --- | --- |\n| 1 | connect | failed |\n\n"
+    "<details><summary>Diagnostic report (public, JSON)</summary>\n\n```json\n"
+    '{"schema": "go-bridgeui.diagreport/v1", "summary": "The likely cause is X. A minimal fix would be Y."}\n'
+    "```\n</details>\n"
+)
+
+
+@pytest.fixture
+def report_forms(tmp_path: Path) -> list[issue_guard.IssueForm]:
+    """Write a bug form with a report field and load it."""
+    (tmp_path / "bug_report.yml").write_text(REPORT_FORM, encoding="utf-8")
+    return issue_guard.load_forms(tmp_path)
+
+
+def _report_body(*, report: str, log: str = "_No response_", values: str = "_No response_") -> str:
+    return _body(log=log, values=values).replace(
+        "### Additional information", f"### Diagnostic report\n\n{report}\n\n### Additional information"
+    )
+
+
+def test_load_form_reads_report_field(report_forms: list[issue_guard.IssueForm]) -> None:
+    """The textarea with id report is the report field; it is no raw field."""
+    form = report_forms[0]
+    assert form.report_field == "diagnostic report"
+    assert form.report_title == "Diagnostic report"
+    assert form.raw_fields == ("debug log", "device values")
+
+
+def test_report_replaces_raw_uploads(report_forms: list[issue_guard.IssueForm]) -> None:
+    """A generated report in its field satisfies the raw data, also across its own headings."""
+    check = issue_guard.check_issue_body(_report_body(report=REPORT), forms=report_forms)
+    assert check is not None
+    assert check.ok, check.violations
+
+
+def test_report_field_needs_the_schema(report_forms: list[issue_guard.IssueForm]) -> None:
+    """Text without the schema marker is no report: the uploads are still required."""
+    check = issue_guard.check_issue_body(_report_body(report="ERROR timeout, see above"), forms=report_forms)
+    assert check is not None
+    assert check.violations == ("no-raw-data",)
+    assert check.report_title == "Diagnostic report"
+    comment = issue_guard.format_template_comment(check, repo_name="SukramJ/x", auto_closed=True)
+    assert "diagnostic report" in comment
+
+
+def test_schema_outside_the_report_field_counts_not(report_forms: list[issue_guard.IssueForm]) -> None:
+    """The marker pasted into another field does not stand in for the report."""
+    body = _report_body(report="_No response_").replace(
+        "The wallbox stops charging", "go-bridgeui.diagreport/v1 The wallbox stops charging"
+    )
+    check = issue_guard.check_issue_body(body, forms=report_forms)
+    assert check is not None
+    assert "no-raw-data" in check.violations
+
+
+def test_analysis_scan_skips_the_report(report_forms: list[issue_guard.IssueForm]) -> None:
+    """The report's own text is not analysis prose; the reporter's text still is."""
+    body = _report_body(report=REPORT)
+    form = issue_guard.match_form(body, report_forms)
+    assert issue_guard.detect_analysis(body) != []
+    assert issue_guard.detect_analysis(issue_guard.without_report(body, form)) == []
+    prose = body.replace("The wallbox stops charging", "The likely cause is X. A minimal fix would be Y.")
+    assert issue_guard.detect_analysis(issue_guard.without_report(prose, form)) != []
+    assert issue_guard.without_report(body, None) == body

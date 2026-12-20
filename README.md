@@ -12,7 +12,7 @@ read from `.github/ISSUE_TEMPLATE/*.yml` of the calling repository.
 | --- | --- |
 | Every required checkbox is present and ticked | `checkboxes` options with `required: true` |
 | Raw data is attached as an uploaded file, not pasted | `textarea` fields whose `id` starts with `raw_` |
-| A diagnostic report a bridge generated stands in for the raw uploads; its text is not scanned for analysis prose | a `textarea` with `id: report` holding the schema marker `go-bridgeui.diagreport/v1` |
+| A diagnostic report a bridge generated stands in for the raw uploads; its text is not scanned for analysis prose | a `textarea` with `id: report` holding a schema marker: `go-fabric.diagreport/v1` (go-fabric's hosts), `go-bridgeui.diagreport/v1`, `openccu-loom.report/v1` |
 | The comment is in German | form file name ends in `_de.yml` |
 
 On a violation the issue is labelled `invalid-template`, gets one explanatory comment
@@ -21,6 +21,15 @@ label goes and the issue is reopened. A body containing an analysis (cause, diag
 proposed fix) is labelled `ai-analysis-not-used` and gets one notice that such content
 is not used. Issues by the owner, members and collaborators, transferred issues and
 issues labelled `skip-template-check` are left alone.
+
+### Generated reports
+
+A host that opens an issue from a diagnostic report opens the issue form with the
+report in its `report` field, never a free body (a free body is `bypassed`):
+`https://github.com/<owner>/<repo>/issues/new?template=bug_report.yml&title=<title>&report=<text>`.
+The reporter still ticks the checklist and describes what they observed; the report
+stands in for the raw uploads, so the form must not mark the `raw_` fields
+`required` (the guard enforces them when no report is there).
 
 ### Using it
 

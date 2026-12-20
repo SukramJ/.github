@@ -11,8 +11,9 @@ time, so this script carries no per-repository configuration:
 - Every textarea whose ``id`` starts with ``raw_`` must contain an uploaded file. A
   pasted excerpt does not count: it is a selection the reporter made, and the
   selection usually drops the context the analysis needs.
-- A textarea with ``id: report`` takes a diagnostic report a bridge generated (schema
-  ``go-bridgeui.diagreport/v1``). When it holds one, the ``raw_`` fields need no upload:
+- A textarea with ``id: report`` takes a diagnostic report the software generated
+  (schema ``go-fabric.diagreport/v1``, its predecessor ``go-bridgeui.diagreport/v1``, or
+  ``openccu-loom.report/v1``). When it holds one, the ``raw_`` fields need no upload:
   the report is the raw data, recorded by the software itself, not a selection the
   reporter made. Its text is not scanned for analysis prose.
 - A form whose file name ends in ``_de.yml`` is answered in German.
@@ -65,10 +66,13 @@ AI_COMMENT_MARKER: Final = "<!-- issue-guard:ai-analysis -->"
 # Prefix of the form field ids that must carry an uploaded file.
 RAW_FIELD_PREFIX: Final = "raw_"
 
-# Id of the form field that takes a generated diagnostic report, and the schema marker
-# a report carries in its head.
+# Id of the form field that takes a generated diagnostic report, and the schema markers
+# a report carries in its head: go-fabric's reports (all its hosts, through go-fabric-ui),
+# their predecessor go-bridgeui's, and openccu-loom's own CCU reports.
 REPORT_FIELD_ID: Final = "report"
-_REPORT_SCHEMA_PATTERN: Final = re.compile(r"go-bridgeui\.diagreport/v\d+")
+_REPORT_SCHEMA_PATTERN: Final = re.compile(
+    r"\b(?:go-fabric\.diagreport|go-bridgeui\.diagreport|openccu-loom\.report)/v\d+\b"
+)
 
 # Share of required checkbox labels that must be present before a body counts as an
 # edited form at all; below this it was composed freely.

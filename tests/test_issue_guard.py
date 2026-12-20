@@ -278,3 +278,21 @@ def test_analysis_scan_skips_the_report(report_forms: list[issue_guard.IssueForm
     prose = body.replace("The wallbox stops charging", "The likely cause is X. A minimal fix would be Y.")
     assert issue_guard.detect_analysis(issue_guard.without_report(prose, form)) != []
     assert issue_guard.without_report(body, None) == body
+
+
+@pytest.mark.parametrize("marker", ["go-fabric.diagreport/v1", "go-bridgeui.diagreport/v1", "openccu-loom.report/v1"])
+def test_every_report_schema_replaces_raw_uploads(report_forms: list[issue_guard.IssueForm], marker: str) -> None:
+    """A report of every generating family stands in for the raw uploads."""
+    report = REPORT.replace("go-bridgeui.diagreport/v1", marker)
+    check = issue_guard.check_issue_body(_report_body(report=report), forms=report_forms)
+    assert check is not None
+    assert check.ok, check.violations
+
+
+@pytest.mark.parametrize("marker", ["go-fabric.diagreport", "other.diagreport/v1", "openccu-loom.reports/v1"])
+def test_unknown_schema_is_no_report(report_forms: list[issue_guard.IssueForm], marker: str) -> None:
+    """A marker of no known family, or one without a version, is no report."""
+    report = REPORT.replace("go-bridgeui.diagreport/v1", marker)
+    check = issue_guard.check_issue_body(_report_body(report=report), forms=report_forms)
+    assert check is not None
+    assert check.violations == ("no-raw-data",)

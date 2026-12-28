@@ -12,7 +12,7 @@ read from `.github/ISSUE_TEMPLATE/*.yml` of the calling repository.
 | --- | --- |
 | Every required checkbox is present and ticked | `checkboxes` options with `required: true` |
 | Raw data is attached as an uploaded file, not pasted | `textarea` fields whose `id` starts with `raw_` |
-| A diagnostic report a bridge generated stands in for the raw uploads; its text is not scanned for analysis prose | a `textarea` with `id: report` holding a schema marker: `go-fabric.diagreport/v1` (go-fabric's hosts), `go-bridgeui.diagreport/v1`, `openccu-loom.report/v1` |
+| A diagnostic report a bridge generated stands in for the raw uploads; its text is not scanned for analysis prose | a `textarea` with `id: report` holding, as text or in an uploaded `.json` file, a schema marker: `go-fabric.diagreport/v1` (go-fabric's hosts), `go-bridgeui.diagreport/v1`, `openccu-loom.report/v1` |
 | The comment is in German | form file name ends in `_de.yml` |
 
 On a violation the issue is labelled `invalid-template`, gets one explanatory comment

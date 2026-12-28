@@ -13,7 +13,8 @@ time, so this script carries no per-repository configuration:
   selection usually drops the context the analysis needs.
 - A textarea with ``id: report`` takes a diagnostic report the software generated
   (schema ``go-fabric.diagreport/v1``, its predecessor ``go-bridgeui.diagreport/v1``, or
-  ``openccu-loom.report/v1``). When it holds one, the ``raw_`` fields need no upload:
+  ``openccu-loom.report/v1``), as text or as an uploaded ``.json`` file, which is
+  downloaded to read its schema. When it holds one, the ``raw_`` fields need no upload:
   the report is the raw data, recorded by the software itself, not a selection the
   reporter made. Its text is not scanned for analysis prose.
 - A form whose file name ends in ``_de.yml`` is answered in German.
@@ -33,13 +34,16 @@ repository and issues labelled ``skip-template-check`` are not touched.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
 import sys
 from typing import Any, Final, cast
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 import yaml
 
@@ -73,6 +77,14 @@ REPORT_FIELD_ID: Final = "report"
 _REPORT_SCHEMA_PATTERN: Final = re.compile(
     r"\b(?:go-fabric\.diagreport|go-bridgeui\.diagreport|openccu-loom\.report)/v\d+\b"
 )
+
+# A report uploaded as a file: the body carries only its link, the schema is in the file.
+_REPORT_UPLOAD_PATTERN: Final = re.compile(
+    r"https://github\.com/user-attachments/files/\d+/[\w.%-]+\.json\b", re.IGNORECASE
+)
+MAX_REPORT_UPLOADS: Final = 3
+MAX_REPORT_BYTES: Final = 25 * 1024 * 1024
+DOWNLOAD_TIMEOUT_SECONDS: Final = 30
 
 # Share of required checkbox labels that must be present before a body counts as an
 # edited form at all; below this it was composed freely.
@@ -301,10 +313,44 @@ def report_span(issue_body: str, form: IssueForm | None) -> tuple[int, int] | No
     return None
 
 
-def has_report(issue_body: str, form: IssueForm | None) -> bool:
-    """Return True when the form's report field holds a generated diagnostic report."""
+def download_upload(url: str) -> bytes:
+    """
+    Download an uploaded file; empty when GitHub does not serve it or it is too large.
+
+    Any other failure (network, server error) is raised: the run then fails visibly
+    instead of closing an issue whose report could not be read.
+    """
+    try:
+        with urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+            content = cast(bytes, response.read(MAX_REPORT_BYTES + 1))
+    except HTTPError as e:
+        if e.code not in {403, 404, 410}:
+            raise
+        print(f"Warning: could not download {url}: {e}")
+        return b""
+    return content if len(content) <= MAX_REPORT_BYTES else b""
+
+
+def is_report_file(content: bytes) -> bool:
+    """Return True when the content is a JSON report with a known top-level schema."""
+    try:
+        report = json.loads(content)
+    except ValueError, RecursionError:
+        return False
+    schema = report.get("schema") if isinstance(report, dict) else None
+    return isinstance(schema, str) and _REPORT_SCHEMA_PATTERN.fullmatch(schema) is not None
+
+
+def has_report(issue_body: str, form: IssueForm | None, *, download: Callable[[str], bytes] = download_upload) -> bool:
+    """Return True when the form's report field holds a generated report, as text or as an uploaded file."""
     span = report_span(issue_body, form)
-    return span is not None and bool(_REPORT_SCHEMA_PATTERN.search(issue_body[span[0] : span[1]]))
+    if span is None:
+        return False
+    text = issue_body[span[0] : span[1]]
+    if _REPORT_SCHEMA_PATTERN.search(text):
+        return True
+    urls = list(dict.fromkeys(_REPORT_UPLOAD_PATTERN.findall(text)))[:MAX_REPORT_UPLOADS]
+    return any(is_report_file(download(url)) for url in urls)
 
 
 def without_report(issue_body: str, form: IssueForm | None) -> str:
@@ -342,7 +388,9 @@ class TemplateCheck:
         return not self.violations
 
 
-def check_issue_body(issue_body: str, *, forms: Sequence[IssueForm]) -> TemplateCheck | None:
+def check_issue_body(
+    issue_body: str, *, forms: Sequence[IssueForm], download: Callable[[str], bytes] = download_upload
+) -> TemplateCheck | None:
     """
     Check an issue body against the repository's forms.
 
@@ -382,7 +430,7 @@ def check_issue_body(issue_body: str, *, forms: Sequence[IssueForm]) -> Template
     sections = parse_sections(issue_body)
     missing_raw = (
         ()
-        if has_report(issue_body, form)
+        if has_report(issue_body, form, download=download)
         else tuple(
             title
             for label, title in zip(form.raw_fields, form.raw_titles, strict=True)

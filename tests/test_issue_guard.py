@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.error import HTTPError
 
 import issue_guard
 import pytest
@@ -296,3 +297,65 @@ def test_unknown_schema_is_no_report(report_forms: list[issue_guard.IssueForm], 
     check = issue_guard.check_issue_body(_report_body(report=report), forms=report_forms)
     assert check is not None
     assert check.violations == ("no-raw-data",)
+
+
+REPORT_UPLOAD = "https://github.com/user-attachments/files/456/ccu-1.public.json"
+
+
+@pytest.mark.parametrize(
+    ("content", "violations"),
+    [
+        (b'{"schema": "openccu-loom.report/v1"}', ()),
+        (b'{"schema": "go-fabric.diagreport/v1"}', ()),
+        (b'{"schema_version": "1.0"}', ("no-raw-data",)),
+        (b'{"schema": "other.report/v1"}', ("no-raw-data",)),
+        (b'{"note": "openccu-loom.report/v1"}', ("no-raw-data",)),
+        (b'["openccu-loom.report/v1"]', ("no-raw-data",)),
+        (b"openccu-loom.report/v1", ("no-raw-data",)),
+        (b"\xff\xfe\x00", ("no-raw-data",)),
+        (b"", ("no-raw-data",)),
+    ],
+)
+def test_uploaded_report_is_judged_by_its_schema(
+    report_forms: list[issue_guard.IssueForm], content: bytes, violations: tuple[str, ...]
+) -> None:
+    """A report dropped into its field as a file counts when the file is one."""
+    urls: list[str] = []
+
+    def download(url: str) -> bytes:
+        urls.append(url)
+        return content
+
+    body = _report_body(report=f"[ccu-1.public.json]({REPORT_UPLOAD})")
+    check = issue_guard.check_issue_body(body, forms=report_forms, download=download)
+    assert check is not None
+    assert check.violations == violations
+    assert urls == [REPORT_UPLOAD]
+
+
+@pytest.mark.parametrize("url", ["https://example.org/files/1/r.json", UPLOAD])
+def test_only_json_uploads_are_downloaded(report_forms: list[issue_guard.IssueForm], url: str) -> None:
+    """A foreign link or another file type in the report field is never fetched."""
+
+    def download(url: str) -> bytes:
+        raise AssertionError(url)
+
+    check = issue_guard.check_issue_body(_report_body(report=url), forms=report_forms, download=download)
+    assert check is not None
+    assert check.violations == ("no-raw-data",)
+
+
+def test_download_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file that is gone is no report; a server error fails the run instead of closing the issue."""
+
+    def fail_with(code: int) -> None:
+        def urlopen(url: str, timeout: int) -> None:
+            raise HTTPError(url, code, "failed", None, None)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(issue_guard, "urlopen", urlopen)
+
+    fail_with(404)
+    assert issue_guard.download_upload(REPORT_UPLOAD) == b""
+    fail_with(503)
+    with pytest.raises(HTTPError):
+        issue_guard.download_upload(REPORT_UPLOAD)

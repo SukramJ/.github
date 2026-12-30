@@ -11,13 +11,14 @@ read from `.github/ISSUE_TEMPLATE/*.yml` of the calling repository.
 | Rule | Read from the form |
 | --- | --- |
 | Every required checkbox is present and ticked | `checkboxes` options with `required: true` |
-| Raw data is attached as an uploaded file, not pasted | `textarea` fields whose `id` starts with `raw_` |
+| Raw data is there as a file: uploaded, or pasted whole (text that parses as JSON or JSON lines, also in a code block); an excerpt does not count | `textarea` fields whose `id` starts with `raw_` |
 | A diagnostic report a bridge generated stands in for the raw uploads; its text is not scanned for analysis prose | a `textarea` with `id: report` holding, as text or in an uploaded `.json` file, a schema marker: `go-fabric.diagreport/v1` (go-fabric's hosts), `go-bridgeui.diagreport/v1`, `openccu-loom.report/v1` |
 | The comment is in German | form file name ends in `_de.yml` |
 
-On a violation the issue is labelled `invalid-template`, gets one explanatory comment
-and is closed as not planned. When the reporter edits the issue and it is complete, the
-label goes and the issue is reopened. A body containing an analysis (cause, diagnosis,
+On a violation the issue is labelled `invalid-template` and gets one explanatory comment.
+It is also closed as not planned, unless raw data is all that is missing: then it stays
+open. When the reporter edits the issue and it is complete, the label goes and an issue
+the guard closed is reopened. A body containing an analysis (cause, diagnosis,
 proposed fix) is labelled `ai-analysis-not-used` and gets one notice that such content
 is not used. Issues by the owner, members and collaborators, transferred issues and
 issues labelled `skip-template-check` are left alone.

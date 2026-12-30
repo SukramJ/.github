@@ -8,9 +8,10 @@ is read from that repository's issue forms (``.github/ISSUE_TEMPLATE/*.yml``) at
 time, so this script carries no per-repository configuration:
 
 - Every ``required: true`` checkbox of the matched form must be present and ticked.
-- Every textarea whose ``id`` starts with ``raw_`` must contain an uploaded file. A
-  pasted excerpt does not count: it is a selection the reporter made, and the
-  selection usually drops the context the analysis needs.
+- Every textarea whose ``id`` starts with ``raw_`` must contain an uploaded file, or the
+  file's content pasted whole: text that parses as JSON or as JSON lines. A pasted
+  excerpt does not count: it is a selection the reporter made, and the selection usually
+  drops the context the analysis needs. Pasted raw data is not scanned for analysis prose.
 - A textarea with ``id: report`` takes a diagnostic report the software generated
   (schema ``go-fabric.diagreport/v1``, its predecessor ``go-bridgeui.diagreport/v1``, or
   ``openccu-loom.report/v1``), as text or as an uploaded ``.json`` file, which is
@@ -20,9 +21,10 @@ time, so this script carries no per-repository configuration:
 - A form whose file name ends in ``_de.yml`` is answered in German.
 
 Violations - ``bypassed``, ``rewritten``, ``unchecked``, ``no-raw-data`` - label the
-issue ``invalid-template``, post one explanatory comment and close it as not planned
-(unless AUTO_CLOSE is not "true"). When a later edit fixes the report, the label goes
-and an issue this guard closed is reopened.
+issue ``invalid-template`` and post one explanatory comment. All but ``no-raw-data`` also
+close it as not planned (unless AUTO_CLOSE is not "true"); an issue that only lacks raw
+data stays open. When a later edit fixes the report, the label goes and an issue this
+guard closed is reopened.
 
 Independently of that, a body with analysis prose (cause, diagnosis, proposed fix) gets
 the label ``ai-analysis-not-used`` and one notice that such content is not used. AI use
@@ -101,6 +103,8 @@ FORM_NO_RESPONSE: Final = "_No response_"
 _UPLOAD_PATTERN: Final = re.compile(
     r"https://github\.com/(?:user-attachments/files|[^/\s]+/[^/\s]+/files)/\d+/", re.IGNORECASE
 )
+# A fenced code block; the closing fence is at least as long as the opening one.
+_FENCE_PATTERN: Final = re.compile(r"^(`{3,}|~{3,})[^\n]*\n(.*?)^\1[`~]*[ \t]*$", re.MULTILINE | re.DOTALL)
 _HEADING_PATTERN: Final = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
 _CHECKBOX_LINE_PATTERN: Final = re.compile(r"^\s*[-*]\s*\[( |x|X)\]\s*(.+?)\s*$")
 _MARKDOWN_LINK_PATTERN: Final = re.compile(r"\[([^\]]*)\]\([^)]*\)")
@@ -194,6 +198,39 @@ def parse_checkbox_lines(issue_body: str) -> dict[str, bool]:
 def has_uploaded_file(text: str) -> bool:
     """Return True if the text links at least one file uploaded through the GitHub UI."""
     return bool(_UPLOAD_PATTERN.search(text or ""))
+
+
+def is_complete_json(text: str) -> bool:
+    """
+    Return True when the text is one JSON document, or JSON lines, and nothing else.
+
+    A document cut off anywhere does not parse. Only objects and lists of objects count: a
+    number or a word is valid JSON too, but no diagnostics file.
+    """
+
+    def holds_records(value: Any) -> bool:
+        records = value if isinstance(value, list) else [value]
+        return bool(records) and all(isinstance(record, dict) and record for record in records)
+
+    try:
+        return holds_records(json.loads(text))
+    except ValueError, RecursionError:
+        pass
+    try:
+        return holds_records([json.loads(line) for line in text.splitlines() if line.strip()])
+    except ValueError, RecursionError:
+        return False
+
+
+def has_pasted_file(text: str) -> bool:
+    """Return True if the text, or a code block in it, is a JSON file pasted whole."""
+    candidates = [text or "", *(match.group(2) for match in _FENCE_PATTERN.finditer(text or ""))]
+    return any(is_complete_json(candidate) for candidate in candidates)
+
+
+def has_raw_data(text: str) -> bool:
+    """Return True if a raw_ field holds its file, uploaded or pasted whole."""
+    return has_uploaded_file(text) or has_pasted_file(text)
 
 
 def detect_analysis(issue_body: str) -> list[str]:
@@ -361,6 +398,22 @@ def without_report(issue_body: str, form: IssueForm | None) -> str:
     return issue_body[: span[0]] + issue_body[span[1] :]
 
 
+def without_pasted_files(issue_body: str, form: IssueForm | None) -> str:
+    """Return the body without the raw_ fields that hold a pasted file, for the analysis scan."""
+    body = issue_body or ""
+    if form is None:
+        return body
+    kept = []
+    position = 0
+    matches = list(_HEADING_PATTERN.finditer(body))
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(body)
+        if normalize_label(match.group(1)) in form.raw_fields and has_pasted_file(body[match.end() : end].strip()):
+            kept.append(body[position : match.end()] + "\n")
+            position = end
+    return "".join([*kept, body[position:]])
+
+
 def guarded_forms(forms: Sequence[IssueForm]) -> list[IssueForm]:
     """Return the forms the guard enforces: those with required checkboxes or raw-data fields."""
     return [form for form in forms if form.required_checkboxes or form.raw_fields]
@@ -386,6 +439,11 @@ class TemplateCheck:
     def ok(self) -> bool:
         """Return True when the issue honored the form."""
         return not self.violations
+
+    @property
+    def closes(self) -> bool:
+        """Return True when the violations close the issue; missing raw data alone does not."""
+        return any(violation != "no-raw-data" for violation in self.violations)
 
 
 def check_issue_body(
@@ -434,7 +492,7 @@ def check_issue_body(
         else tuple(
             title
             for label, title in zip(form.raw_fields, form.raw_titles, strict=True)
-            if not has_uploaded_file(sections.get(label, ""))
+            if not has_raw_data(sections.get(label, ""))
         )
     )
     if missing_raw:
@@ -463,7 +521,10 @@ _VIOLATION_TEXT: Final[Mapping[str, Mapping[str, str]]] = {
         ),
         "rewritten": "Items of the mandatory checklist are missing or were reworded.",
         "unchecked": "Items of the mandatory checklist are not ticked.",
-        "no-raw-data": "Required raw data is not attached as an uploaded file (a pasted excerpt is not enough):",
+        "no-raw-data": (
+            "Required raw data is missing. Please upload the file, or paste the whole JSON file "
+            "(an excerpt is not enough):"
+        ),
     },
     "de": {
         "bypassed": (
@@ -474,7 +535,8 @@ _VIOLATION_TEXT: Final[Mapping[str, Mapping[str, str]]] = {
         "rewritten": "Punkte der Pflicht-Checkliste fehlen oder wurden umformuliert.",
         "unchecked": "Punkte der Pflicht-Checkliste sind nicht angehakt.",
         "no-raw-data": (
-            "Pflicht-Rohdaten sind nicht als hochgeladene Datei angehängt (ein eingefügter Auszug reicht nicht):"
+            "Pflicht-Rohdaten fehlen. Bitte die Datei hochladen oder die ganze JSON-Datei einfügen "
+            "(ein Auszug reicht nicht):"
         ),
     },
 }
@@ -519,11 +581,15 @@ def format_template_comment(check: TemplateCheck, *, repo_name: str, auto_closed
         )
     else:
         comment += (
-            "**So geht es weiter:** Bitte dieses Issue bearbeiten und das Fehlende ergänzen; "
-            "danach wird es automatisch wieder geöffnet.\n\n"
+            "**So geht es weiter:** Bitte dieses Issue bearbeiten und das Fehlende ergänzen"
             if german
-            else "**Next step:** please edit this issue and add what is missing; it is then reopened automatically.\n\n"
+            else "**Next step:** please edit this issue and add what is missing"
         )
+        if auto_closed:
+            comment += (
+                "; danach wird es automatisch wieder geöffnet" if german else "; it is then reopened automatically"
+            )
+        comment += ".\n\n"
 
     comment += (
         f"**Falls dieser Bericht von einem KI-Werkzeug erstellt wurde:** Die verbindliche Vorbedingung steht in "
@@ -648,7 +714,7 @@ def main() -> None:
     matched = match_form(issue_body, forms)
     language = check.language if check else (matched.language if matched else "en")
 
-    analysis = detect_analysis(without_report(issue_body, matched))
+    analysis = detect_analysis(without_pasted_files(without_report(issue_body, matched), matched))
     set_label(
         issue,
         repo,
@@ -692,7 +758,7 @@ def main() -> None:
         print("Guard already commented on this issue")
         return
 
-    auto_closed = settings.auto_close and issue.state == "open"
+    auto_closed = settings.auto_close and check.closes and issue.state == "open"
     issue.create_comment(format_template_comment(check, repo_name=settings.repo_name, auto_closed=auto_closed))
     if auto_closed:
         issue.edit(state="closed", state_reason="not_planned")

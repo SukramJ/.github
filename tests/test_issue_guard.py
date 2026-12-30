@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import issue_guard
@@ -106,6 +108,143 @@ def test_pasted_excerpt_is_not_raw_data(forms: list[issue_guard.IssueForm]) -> N
     assert check is not None
     assert check.violations == ("no-raw-data",)
     assert check.missing_raw_fields == ("Debug log",)
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    [
+        '{"schema_version": "1.0", "health": {"ok": true}}',
+        '```json\n{\n  "schema_version": "1.0",\n  "health": {}\n}\n```',
+        '~~~\n{"last_seq": 2, "records": [{"seq": 1}]}\n~~~',
+        '{"seq": 1, "msg": "a"}\n{"seq": 2, "msg": "b"}\n',
+        '[{"seq": 1}, {"seq": 2}]',
+        'The dump:\n\n```\n{"schema_version": "1.0"}\n```\n\nTaken after the restart.',
+        '````json\n{"msg": "a ``` in a value"}\n````',
+    ],
+)
+def test_file_pasted_whole_is_raw_data(forms: list[issue_guard.IssueForm], pasted: str) -> None:
+    """A JSON or JSON lines file pasted whole counts like an upload."""
+    check = issue_guard.check_issue_body(_body(log=pasted, values=pasted), forms=forms)
+    assert check is not None
+    assert check.ok
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    [
+        '{"schema_version": "1.0", "health": {"ok": tr',
+        '```json\n{"schema_version": "1.0",\n...\n}\n```',
+        '"records": [{"seq": 1}]',
+        '{"seq": 1}\nERROR timeout',
+        "42",
+        "[]",
+        "{}",
+        '["a", "b"]',
+        "null",
+    ],
+)
+def test_cut_or_empty_json_is_not_raw_data(forms: list[issue_guard.IssueForm], pasted: str) -> None:
+    """Text that does not parse, or holds no record, is no file."""
+    check = issue_guard.check_issue_body(_body(log=pasted), forms=forms)
+    assert check is not None
+    assert check.missing_raw_fields == ("Debug log",)
+
+
+def test_missing_raw_data_alone_does_not_close(forms: list[issue_guard.IssueForm]) -> None:
+    """Only the checklist and the form itself close an issue."""
+    for body, closes in (
+        (_body(log="_No response_"), False),
+        (_body(log="_No response_", ticked=False), True),
+        ("## Bug\n\nIt fails.", True),
+        (_body(), False),
+    ):
+        check = issue_guard.check_issue_body(body, forms=forms)
+        assert check is not None
+        assert check.closes is closes
+
+
+def test_analysis_scan_skips_pasted_files(forms: list[issue_guard.IssueForm]) -> None:
+    """Words in a pasted log are not the reporter's; the same words around it are."""
+    log = '{"msg": "root cause unknown, suggested fix: retry"}'
+    body = _body(log=log)
+    form = issue_guard.match_form(body, forms)
+    assert issue_guard.detect_analysis(body)
+    scanned = issue_guard.without_pasted_files(body, form)
+    assert not issue_guard.detect_analysis(scanned)
+    assert "### Device values" in scanned
+
+    prose = _body(log=log, problem="The problem\n\nRoot cause: X. Suggested fix: Y.")
+    assert issue_guard.detect_analysis(issue_guard.without_pasted_files(prose, form))
+    excerpt = _body(log="root cause: X, suggested fix: Y")
+    assert issue_guard.detect_analysis(issue_guard.without_pasted_files(excerpt, form))
+
+
+class _FakeIssue:
+    """The parts of a PyGithub issue the guard uses."""
+
+    pull_request = None
+
+    def __init__(self, body: str) -> None:
+        self.body = body
+        self.state = "open"
+        self.state_reason: str | None = None
+        self.labels: list[SimpleNamespace] = []
+        self.comments: list[SimpleNamespace] = []
+
+    def get_labels(self) -> list[SimpleNamespace]:
+        return self.labels
+
+    def get_comments(self) -> list[SimpleNamespace]:
+        return self.comments
+
+    def get_events(self) -> list[SimpleNamespace]:
+        return []
+
+    def add_to_labels(self, name: str) -> None:
+        self.labels.append(SimpleNamespace(name=name))
+
+    def remove_from_labels(self, name: str) -> None:
+        self.labels = [label for label in self.labels if label.name != name]
+
+    def create_comment(self, body: str) -> None:
+        self.comments.append(SimpleNamespace(body=body))
+
+    def edit(self, *, state: str, state_reason: str | None = None) -> None:
+        self.state, self.state_reason = state, state_reason
+
+
+def test_main_leaves_an_issue_without_raw_data_open(
+    forms: list[issue_guard.IssueForm], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing data gets label and comment, pasting the file clears the label, a free body still closes."""
+    issue = _FakeIssue(_body(log="_No response_"))
+    repo = SimpleNamespace(get_issue=lambda _number: issue, get_label=lambda name: name)
+    github = SimpleNamespace(
+        Auth=SimpleNamespace(Token=lambda token: token),
+        Github=lambda auth: SimpleNamespace(get_repo=lambda _name: repo),
+        GithubException=RuntimeError,
+    )
+    monkeypatch.setitem(sys.modules, "github", github)
+    monkeypatch.setattr(issue_guard, "load_forms", lambda: forms)
+    for name, value in {"GITHUB_TOKEN": "t", "REPO_NAME": "o/r", "ISSUE_NUMBER": "1", "AUTO_CLOSE": "true"}.items():
+        monkeypatch.setenv(name, value)
+
+    issue_guard.main()
+    assert issue.state == "open"
+    assert [label.name for label in issue.labels] == ["invalid-template"]
+    assert len(issue.comments) == 1
+    assert "Closed" not in issue.comments[0].body
+    assert "reopened" not in issue.comments[0].body
+
+    issue.body = _body(log='{"records": [{"msg": "root cause unknown, suggested fix: retry"}]}')
+    issue_guard.main()
+    assert issue.state == "open"
+    assert issue.labels == []
+
+    issue = _FakeIssue("## Bug\n\nIt fails.")
+    issue_guard.main()
+    assert issue.state == "closed"
+    assert "Closed" in issue.comments[0].body
 
 
 def test_upload_in_another_field_does_not_count(forms: list[issue_guard.IssueForm]) -> None:

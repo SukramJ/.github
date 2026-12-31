@@ -72,7 +72,11 @@ itself is still checked out from `main`.
 ### Development
 
 ```sh
-pip install PyYAML pytest ruff
+pip install -r tests/requirements.txt
 ruff check issue-guard tests && ruff format --check issue-guard tests
 pytest -q tests
 ```
+
+The packages the guard installs are fixed with hashes in `issue-guard/requirements.txt`,
+those of the tests in `tests/requirements.txt`. Every calling repository runs what is on
+`main`, so a change goes through a pull request with a green CI.

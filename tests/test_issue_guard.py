@@ -207,7 +207,7 @@ class _FakeIssue:
         self.labels = [label for label in self.labels if label.name != name]
 
     def create_comment(self, body: str) -> None:
-        self.comments.append(SimpleNamespace(body=body))
+        self.comments.append(SimpleNamespace(body=body, user=SimpleNamespace(login="github-actions[bot]")))
 
     def edit(self, *, state: str, state_reason: str | None = None) -> None:
         self.state, self.state_reason = state, state_reason
@@ -498,3 +498,16 @@ def test_download_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     fail_with(503)
     with pytest.raises(HTTPError):
         issue_guard.download_upload(REPORT_UPLOAD)
+
+
+def test_only_the_guards_own_comment_counts() -> None:
+    """A marker in somebody else's comment does not stand in for the guard's comment."""
+    marker = issue_guard.TEMPLATE_COMMENT_MARKER
+    foreign = SimpleNamespace(body=marker, user=SimpleNamespace(login="reporter"))
+    deleted_account = SimpleNamespace(body=marker, user=None)
+    own = SimpleNamespace(body=marker, user=SimpleNamespace(login="github-actions[bot]"))
+
+    issue = SimpleNamespace(get_comments=lambda: [foreign, deleted_account])
+    assert not issue_guard.has_comment(issue, marker=marker)
+    issue = SimpleNamespace(get_comments=lambda: [foreign, own])
+    assert issue_guard.has_comment(issue, marker=marker)

@@ -12,11 +12,20 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: pip install PyYAML pytest ruff
+      - run: >-
+          python -m pip install --require-hashes --only-binary :all:
+          -r tests/requirements.txt
+      # What the guard installs in every calling repository must install here first.
+      - run: >-
+          python -m pip install --dry-run --require-hashes --only-binary :all:
+          -r issue-guard/requirements.txt
       - run: ruff check issue-guard tests && ruff format --check issue-guard tests
       - run: pytest -q tests

@@ -68,6 +68,8 @@ AI_ANALYSIS_LABEL_DESCRIPTION: Final = "Contains an AI-generated analysis; not u
 
 TEMPLATE_COMMENT_MARKER: Final = "<!-- issue-guard:template -->"
 AI_COMMENT_MARKER: Final = "<!-- issue-guard:ai-analysis -->"
+# The account that writes with the GITHUB_TOKEN of a workflow run.
+COMMENT_AUTHOR: Final = "github-actions[bot]"
 
 # Prefix of the form field ids that must carry an uploaded file.
 RAW_FIELD_PREFIX: Final = "raw_"
@@ -654,7 +656,10 @@ def label_names(issue: Any) -> set[str]:
 
 def has_comment(issue: Any, *, marker: str) -> bool:
     """Return True if the guard already posted a comment carrying the marker."""
-    return any(marker in (comment.body or "") for comment in issue.get_comments())
+    return any(
+        comment.user is not None and comment.user.login == COMMENT_AUTHOR and marker in (comment.body or "")
+        for comment in issue.get_comments()
+    )
 
 
 def set_label(issue: Any, repo: Any, *, name: str, color: str, description: str, present: bool) -> None:

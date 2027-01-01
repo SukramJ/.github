@@ -318,6 +318,63 @@ def test_template_comment_lists_missing_fields_and_policy() -> None:
     assert "reopened automatically" in comment
 
 
+HELP_FORM = """
+body:
+  - type: checkboxes
+    attributes:
+      label: Ich bestätige
+      options:
+        - label: Ich habe die Rohdaten angehängt
+          required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Diagnosebericht
+      description: Unter Berichte erstellen.
+  - type: textarea
+    id: raw_dump
+    attributes:
+      label: Diagnose-Dump (`.json`)
+      description: |
+        1. **Diagnose** öffnen.
+        2. Herunterladen.
+  - type: textarea
+    id: raw_log
+    attributes:
+      label: Protokoll
+      description: Seite Protokoll öffnen.
+"""
+
+
+def test_comment_explains_how_to_add_what_is_missing(tmp_path: Path) -> None:
+    """The steps come with the form's instructions, which GitHub hides once the form is sent."""
+    (tmp_path / "bug_report_de.yml").write_text(HELP_FORM, encoding="utf-8")
+    body = (
+        "### Ich bestätige\n\n- [x] Ich habe die Rohdaten angehängt\n\n"
+        "### Diagnosebericht\n\n_No response_\n\n"
+        "### Diagnose-Dump (`.json`)\n\n_No response_\n\n"
+        f"### Protokoll\n\n{UPLOAD}\n"
+    )
+    check = issue_guard.check_issue_body(body, forms=issue_guard.load_forms(tmp_path))
+    assert check is not None
+    assert check.violations == ("no-raw-data",)
+    comment = issue_guard.format_template_comment(check, repo_name="SukramJ/x", auto_closed=False)
+    assert "„Diagnose-Dump (`.json`)“" in comment
+    assert "<summary>Anleitung: Diagnose-Dump (.json)</summary>\n\n1. **Diagnose** öffnen.\n2. Herunter" in comment
+    assert "<summary>Anleitung: Diagnosebericht</summary>\n\nUnter Berichte erstellen." in comment
+    assert "Seite Protokoll öffnen." not in comment, "the log is there, so its instructions are noise"
+    assert "{" not in comment
+
+
+def test_bypassed_comment_has_no_steps_for_editing(forms: list[issue_guard.IssueForm]) -> None:
+    """A bypassed report starts over through the form, so steps for editing would contradict it."""
+    check = issue_guard.check_issue_body("The wallbox stops.", forms=forms)
+    assert check is not None
+    assert check.missing_raw_fields
+    comment = issue_guard.format_template_comment(check, repo_name="SukramJ/x", auto_closed=True)
+    assert "How to add" not in comment
+
+
 def test_bypassed_comment_asks_for_new_issue() -> None:
     """A bypassed report is asked to start over through the form, in German for a German form."""
     check = issue_guard.TemplateCheck(language="de", violations=("bypassed",))

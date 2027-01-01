@@ -37,7 +37,8 @@ repository and issues labelled ``skip-template-check`` are not touched.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import html
 import json
 import os
 from pathlib import Path
@@ -257,8 +258,10 @@ class IssueForm:
     required_checkboxes: tuple[str, ...]
     raw_fields: tuple[str, ...]
     raw_titles: tuple[str, ...] = ()
+    raw_helps: tuple[str, ...] = ()
     report_field: str = ""
     report_title: str = ""
+    report_help: str = ""
 
 
 def load_form(path: Path) -> IssueForm | None:
@@ -271,8 +274,10 @@ def load_form(path: Path) -> IssueForm | None:
     required_checkboxes: list[str] = []
     raw_fields: list[str] = []
     raw_titles: list[str] = []
+    raw_helps: list[str] = []
     report_field = ""
     report_title = ""
+    report_help = ""
     for block in cast(list[Any], data["body"]):
         if not isinstance(block, dict) or block.get("type") == "markdown":
             continue
@@ -289,9 +294,11 @@ def load_form(path: Path) -> IssueForm | None:
         if block.get("type") == "textarea" and str(block.get("id", "")).startswith(RAW_FIELD_PREFIX) and label:
             raw_fields.append(label)
             raw_titles.append(str(attributes.get("label", "")).strip())
+            raw_helps.append(str(attributes.get("description") or "").strip())
         if block.get("type") == "textarea" and block.get("id") == REPORT_FIELD_ID and label:
             report_field = label
             report_title = str(attributes.get("label", "")).strip()
+            report_help = str(attributes.get("description") or "").strip()
 
     return IssueForm(
         path=path,
@@ -300,8 +307,10 @@ def load_form(path: Path) -> IssueForm | None:
         required_checkboxes=tuple(label for label in required_checkboxes if label),
         raw_fields=tuple(raw_fields),
         raw_titles=tuple(raw_titles),
+        raw_helps=tuple(raw_helps),
         report_field=report_field,
         report_title=report_title,
+        report_help=report_help,
     )
 
 
@@ -436,6 +445,9 @@ class TemplateCheck:
     missing_raw_fields: tuple[str, ...] = ()
     raw_fields: tuple[str, ...] = ()
     report_title: str = ""
+    # What the form says about a field, by its title. GitHub shows it only while the form
+    # is filled in, not when the issue is edited.
+    helps: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -507,6 +519,14 @@ def check_issue_body(
         missing_raw_fields=missing_raw,
         raw_fields=form.raw_titles,
         report_title=form.report_title,
+        helps={
+            title: text
+            for title, text in (
+                (form.report_title, form.report_help),
+                *zip(form.raw_titles, form.raw_helps, strict=False),
+            )
+            if title and text
+        },
     )
 
 
@@ -542,6 +562,48 @@ _VIOLATION_TEXT: Final[Mapping[str, Mapping[str, str]]] = {
         ),
     },
 }
+
+
+_HOW_TO_ADD: Final[Mapping[str, str]] = {
+    "en": (
+        "**How to add the files** (easiest in a browser on a computer):\n\n"
+        "1. Get the file. The instructions are below; click a line to open it.\n"
+        "2. At the top right of your report, click **⋯** and then **Edit**.\n"
+        "3. Find the heading “{example}” in the text. Delete `_No response_` below it and drag the file "
+        "to exactly that place. Every file goes below its own heading.\n"
+        "4. Wait until a link to the file has replaced “Uploading …”, then save.\n\n"
+        "Please do not open a second issue. A screenshot does not replace a file. Saving starts this check "
+        "again; once everything is there, the label `{label}` goes away by itself.\n\n"
+    ),
+    "de": (
+        "**So lieferst Du die Dateien nach** (am einfachsten im Browser am Computer):\n\n"
+        "1. Besorge die Datei. Die Anleitung steht unten; ein Klick auf die Zeile klappt sie auf.\n"
+        "2. Klicke oben rechts an Deiner Meldung auf **⋯** und dann auf **Edit**.\n"
+        "3. Suche im Text die Überschrift „{example}“. Lösche darunter `_No response_` und ziehe die Datei "
+        "genau an diese Stelle. Jede Datei gehört unter ihre eigene Überschrift.\n"
+        "4. Warte, bis statt „Uploading …“ ein Link zur Datei dasteht, und speichere dann.\n\n"
+        "Bitte kein zweites Issue anlegen. Ein Screenshot ersetzt keine Datei. Nach dem Speichern wird "
+        "automatisch neu geprüft; ist alles da, verschwindet das Label `{label}` von selbst.\n\n"
+    ),
+}
+
+
+def format_how_to_add(check: TemplateCheck) -> str:
+    """Explain how to add the missing files, with the form's own instructions per field."""
+    german = check.language == "de"
+    text = _HOW_TO_ADD["de" if german else "en"].format(
+        example=check.missing_raw_fields[0], label=INVALID_TEMPLATE_LABEL
+    )
+    titles = [*check.missing_raw_fields]
+    if check.report_title:
+        titles.append(check.report_title)
+    for title in titles:
+        if help_text := check.helps.get(title):
+            # <summary> is HTML, where Markdown's code spans do not render.
+            summary = html.escape(title.replace("`", ""), quote=False)
+            lead = "Anleitung" if german else "Instructions"
+            text += f"<details><summary>{lead}: {summary}</summary>\n\n{help_text}\n\n</details>\n\n"
+    return text
 
 
 def format_template_comment(check: TemplateCheck, *, repo_name: str, auto_closed: bool) -> str:
@@ -592,6 +654,8 @@ def format_template_comment(check: TemplateCheck, *, repo_name: str, auto_closed
                 "; danach wird es automatisch wieder geöffnet" if german else "; it is then reopened automatically"
             )
         comment += ".\n\n"
+        if check.missing_raw_fields:
+            comment += format_how_to_add(check)
 
     comment += (
         f"**Falls dieser Bericht von einem KI-Werkzeug erstellt wurde:** Die verbindliche Vorbedingung steht in "

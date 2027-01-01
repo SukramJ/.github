@@ -16,6 +16,9 @@ read from `.github/ISSUE_TEMPLATE/*.yml` of the calling repository.
 | The comment is in German | form file name ends in `_de.yml` |
 
 On a violation the issue is labelled `invalid-template` and gets one explanatory comment.
+When raw data is missing, the comment explains step by step how to add it and repeats the
+`description` of each missing field, because GitHub does not show it when an issue is edited.
+Write these descriptions so that they stand on their own.
 It is also closed as not planned, unless raw data is all that is missing: then it stays
 open. When the reporter edits the issue and it is complete, the label goes and an issue
 the guard closed is reopened. A body containing an analysis (cause, diagnosis,
